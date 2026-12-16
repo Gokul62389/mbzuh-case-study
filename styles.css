@@ -55,7 +55,7 @@ html:not(.js) .loader { display: none; }
 .nav__progress span { display: block; height: 100%; background: var(--accent); transform-origin: left; transform: scaleX(0); }
 
 /* ---------- film ---------- */
-.film--story { height: 3000vh; }
+.film--story { height: 2200vh; }
 .film__stage { position: sticky; top: 0; height: 100svh; overflow: hidden; background: var(--black); }
 .film__canvas, .film__poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .js .film__poster { display: none; }
@@ -91,7 +91,7 @@ html:not(.js) .loader { display: none; }
 @keyframes drip { from { transform: translateY(-100%); } to { transform: translateY(100%); } }
 
 /* ---------- reel: the guideline, as a second pinned shot ---------- */
-.reel { height: 900vh; background: var(--black); }
+.reel { height: 700vh; background: var(--black); }
 .reel__stage { position: sticky; top: 0; height: 100svh; overflow: hidden; }
 .reel__frame { position: absolute; inset: 0; margin: 0; overflow: hidden; background: var(--black); }
 .reel__frame img { width: 100%; height: 100%; object-fit: cover; transform-origin: 50% 50%; }

@@ -8,9 +8,9 @@ const CHAPTERS = [[0, 'The brand'], [235, 'The refinement'], [349, 'The leaf'], 
 
 /* ---------- a scroll-scrubbed image sequence drawn to canvas ---------- */
 function sequence(section) {
-  const dir = section.dataset.seq, count = +section.dataset.count;
+  const dir = section.dataset.seq + (matchMedia('(max-width: 900px)').matches ? 'story-m/' : 'story/'), count = +section.dataset.count;
   const canvas = $('.film__canvas', section), ctx = canvas.getContext('2d');
-  const imgs = new Array(count);
+  const imgs = new Array(count), ok = new Uint8Array(count); // ok: decoded and safe to draw
   let current = 0, shown = -1, lastF = 0;
 
   const size = () => {
@@ -32,11 +32,11 @@ function sequence(section) {
     shown = key;
     const i = Math.floor(f), t = f - i;
     current = i; // the loader works from whole frame numbers
-    let j = i; while (j > 0 && !imgs[j]?.complete) j--;
-    const img = imgs[j]; if (!img?.complete || !img.naturalWidth) return;
+    let j = i; while (j > 0 && !ok[j]) j--;
+    const img = imgs[j]; if (!ok[j]) return;
     paint(img, 1);
     const next = imgs[i + 1];
-    if (j === i && t > 0.05 && next?.complete && next.naturalWidth) paint(next, t);
+    if (j === i && t > 0.05 && ok[i + 1]) paint(next, t);
   }
   // Gate: every 8th frame (so the whole film can be scrubbed) plus every frame of the opening.
   // After that, always fetch the missing frame nearest ahead of the playhead, so wherever the visitor is
@@ -60,15 +60,18 @@ function sequence(section) {
       const img = new Image();
       img.decoding = 'async';
       const tries = (retries[i] = (retries[i] || 0) + 1);
-      img.onload = img.onerror = (e) => {
+      const settle = (e) => {
+        if (e.type === 'load') ok[i] = 1;
         if (e.type === 'error' && tries < 3) { requested[i] = 0; imgs[i] = undefined; } // dropped request: nearest() will fetch it again
         n++; onProgress?.(Math.min(1, n / gate.length));
         if (i <= current && current - i < 8) draw(lastF, true); // a closer frame arrived: sharpen what's on screen
         if (n === gate.length) done();
         one();
       };
-      img.src = `${dir}${String(i + 1).padStart(4, '0')}.webp`;
+      img.src = `${dir}${String(i + 1).padStart(4, '0')}.avif`;
       imgs[i] = img;
+      // decode off the main thread before the frame can be drawn, so scrubbing never stalls on an AVIF decode
+      img.decode().then(() => settle({ type: 'load' }), () => settle({ type: 'error' }));
     };
     for (let k = 0; k < 6; k++) one(); // six requests in flight
   });
@@ -83,7 +86,7 @@ if (reduce || !window.gsap) {
   if ('scrollRestoration' in history) { history.scrollRestoration = 'manual'; scrollTo(0, 0); }
   gsap.registerPlugin(ScrollTrigger);
 
-  const lenis = new Lenis({ lerp: 0.045, wheelMultiplier: 0.75, touchMultiplier: 1.2 }); // low lerp = heavier, damped glide
+  const lenis = new Lenis({ lerp: 0.075, wheelMultiplier: 1, touchMultiplier: 1.4 }); // smooth glide that still answers the wheel quickly
   window.lenis = lenis;
   lenis.on('scroll', ScrollTrigger.update);
   gsap.ticker.add((t) => lenis.raf(t * 1000));
@@ -116,7 +119,7 @@ if (reduce || !window.gsap) {
      a frame with a lot of movement takes more scroll than a still one, so the camera's speed feels even. */
   films.forEach(async ({ section, seq }) => {
     let motion = [];
-    try { motion = await (await fetch(section.dataset.seq + 'motion.json')).json(); } catch { /* falls back to linear */ }
+    try { motion = await (await fetch(section.dataset.seq + 'story/motion.json')).json(); } catch { /* falls back to linear */ }
     // Pacing: every chapter gets a fixed share of the scroll (its "beat"), so the story keeps an even rhythm.
     // Inside a chapter, faster camera moves get only a little more scroll (motion^0.4), and the result is
     // smoothed across chapter joins so the speed never jumps.
@@ -143,7 +146,7 @@ if (reduce || !window.gsap) {
     };
 
     const play = { u: 0, f: 0 };
-    const tl = gsap.timeline({ defaults: { ease: 'none' }, scrollTrigger: { trigger: section, start: 'top top', end: 'bottom bottom', scrub: 0.8 } }); // scrub lag adds a second layer of damping on the film
+    const tl = gsap.timeline({ defaults: { ease: 'none' }, scrollTrigger: { trigger: section, start: 'top top', end: 'bottom bottom', scrub: 0.4 } }); // scrub lag adds a second layer of damping on the film
     tl.to(play, { u: cum[seq.count - 1], duration: cum[seq.count - 1], onUpdate: () => { play.f = toFrame(play.u); seq.draw(play.f); } }, 0);
 
     $$('.chap', section).forEach((el) => {
@@ -181,7 +184,7 @@ if (reduce || !window.gsap) {
   /* reel: palette bands rise, then each piece wipes up over the last while the camera keeps pushing in */
   {
     const frames = $$('.reel__frame'), n = $('.reel__n'), name = $('.reel__name');
-    const tl = gsap.timeline({ defaults: { ease: 'none' }, scrollTrigger: { trigger: '.reel', start: 'top top', end: 'bottom bottom', scrub: 0.8 } });
+    const tl = gsap.timeline({ defaults: { ease: 'none' }, scrollTrigger: { trigger: '.reel', start: 'top top', end: 'bottom bottom', scrub: 0.4 } });
     tl.from('.swatch', { scaleY: 0, duration: 1, stagger: 0.12, ease: 'power3.out' }, 0);
     frames.forEach((f, i) => {
       if (!i) return;
