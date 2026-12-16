@@ -13,11 +13,11 @@ function sequence(section) {
   const FW = small ? 1280 : 1920, FH = FW * 9 / 16;
   const canvas = $('.film__canvas', section), ctx = canvas.getContext('2d');
   // blobs: every downloaded frame (small, compressed). bmps: full-size decoded frames, only in a window around the
-  // playhead, because 1040 decoded 1080p frames would need ~8 GB. coarse: every 4th frame decoded small and kept for
-  // good, so a fast scroll (either way) always has a picture that moves, which sharpens as the window catches up.
+  // playhead, because 1040 decoded 1080p frames would need ~8 GB. coarse: every 4th frame at 480px from preview.bin,
+  // loaded before the page opens and kept for good, so a fast scroll (either way) always has a picture that moves, which sharpens as the window catches up.
   const blobs = new Array(count), bmps = new Array(count), coarse = new Array(count), busy = new Uint8Array(count);
   const AHEAD = 36, BEHIND = 12, C = 4;
-  let current = 0, shown = -1, lastF = 0, decoding = 0, way = 1, coarsing = 0;
+  let current = 0, shown = -1, lastF = 0, decoding = 0, way = 1;
 
   const size = () => {
     // the canvas never holds more pixels than a frame has: CSS scales it up for free, so each draw stays cheap
@@ -44,15 +44,6 @@ function sequence(section) {
       }, () => {}).finally(() => { busy[k] = 0; decoding--; pump(); });
     }
   };
-  const coarseQueue = [];
-  const pumpCoarse = () => {
-    while (coarsing < 2 && coarseQueue.length) {
-      const k = coarseQueue.shift(); coarsing++;
-      createImageBitmap(blobs[k], { resizeWidth: 480, resizeHeight: 270, resizeQuality: 'medium' })
-        .then((b) => { coarse[k] = b; if (!bmps[Math.floor(lastF)]) redrawIfNear(k); }, () => {})
-        .finally(() => { coarsing--; pumpCoarse(); });
-    }
-  };
   // blends the two frames either side of the playhead, so a slow scroll glides instead of stepping 24fps frames
   function draw(f, force) {
     f = lastF = Math.max(0, Math.min(count - 1, f));
@@ -70,8 +61,9 @@ function sequence(section) {
     if (img === bmps[i] && t > 0.05 && bmps[i + 1]) paint(bmps[i + 1], t);
   }
   // Frames come in packs of 16 (pack_frames.py), because on a real connection the wait per request, not bandwidth,
-  // decides how fast the film arrives. The opening packs gate the page; after that the pack nearest the playhead loads next.
-  const P = 16, packs = Math.ceil(count / P), GATE = Math.min(packs, 8);
+  // decides how fast the film arrives. The page opens once the whole-film preview (preview.bin) and the opening packs are
+  // in, so no point of the film is ever without a picture; after that the pack nearest the playhead loads next.
+  const P = 16, packs = Math.ceil(count / P), GATE = Math.min(packs, 4);
   const requested = new Uint8Array(packs), retries = {};
   const nearestPack = () => {
     const c = Math.floor(current / P);
@@ -83,7 +75,17 @@ function sequence(section) {
     fetch(dir + 'index.json').then((r) => r.json()).then((sizes) => {
       const off = [0]; sizes.forEach((n) => off.push(off[off.length - 1] + n));
       let n = 0, g = 0;
-      const gated = () => { n++; onProgress?.(Math.min(1, n / GATE)); if (n === GATE) done(); };
+      const gated = () => { n++; onProgress?.(Math.min(1, n / (GATE + 1))); if (n === GATE + 1) done(); };
+      // the preview: one small file, every C-th frame, all decoded up front (~135 MB at 480px)
+      Promise.all([fetch(dir + 'preview.json').then((r) => r.json()), fetch(dir + 'preview.bin').then((r) => r.blob())])
+        .then(([ps, pb]) => {
+          let o = 0;
+          return Promise.all(ps.map((n, m) => {
+            const b = pb.slice(o, (o += n), 'image/avif');
+            return createImageBitmap(b).then((bm) => { coarse[m * C] = bm; }, () => {});
+          }));
+        }, () => {})
+        .then(() => { draw(lastF, true); gated(); });
       const one = () => {
         const k = g < GATE ? g++ : nearestPack();
         if (k < 0) return;
@@ -94,8 +96,7 @@ function sequence(section) {
           .then((b) => {
             const a = off[k * P];
             for (let i = k * P; i < Math.min(count, (k + 1) * P); i++) blobs[i] = b.slice(off[i] - a, off[i + 1] - a, 'image/avif');
-            for (let i = k * P; i < Math.min(count, (k + 1) * P); i++) if (i % C === 0) coarseQueue.push(i);
-            pump(); pumpCoarse();
+            pump();
             if (k < GATE) gated();
             one();
           }, () => {
