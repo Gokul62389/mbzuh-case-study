@@ -12,11 +12,12 @@ function sequence(section) {
   const dir = section.dataset.seq + (small ? 'story-m/' : 'story/'), count = +section.dataset.count;
   const FW = small ? 1280 : 1920, FH = FW * 9 / 16;
   const canvas = $('.film__canvas', section), ctx = canvas.getContext('2d');
-  // blobs: every downloaded frame (small, compressed). bmps: decoded frames, only a window around the playhead,
-  // because 1040 decoded 1080p frames would need ~8 GB
-  const blobs = new Array(count), bmps = new Array(count), busy = new Uint8Array(count);
-  const BACK = 12, AHEAD = 36;
-  let current = 0, shown = -1, lastF = 0, decoding = 0;
+  // blobs: every downloaded frame (small, compressed). bmps: full-size decoded frames, only in a window around the
+  // playhead, because 1040 decoded 1080p frames would need ~8 GB. coarse: every 4th frame decoded small and kept for
+  // good, so a fast scroll (either way) always has a picture that moves, which sharpens as the window catches up.
+  const blobs = new Array(count), bmps = new Array(count), coarse = new Array(count), busy = new Uint8Array(count);
+  const AHEAD = 36, BEHIND = 12, C = 4;
+  let current = 0, shown = -1, lastF = 0, decoding = 0, way = 1, coarsing = 0;
 
   const size = () => {
     // the canvas never holds more pixels than a frame has: CSS scales it up for free, so each draw stays cheap
@@ -29,31 +30,44 @@ function sequence(section) {
     const w = img.width * s, h = img.height * s;
     ctx.globalAlpha = a; ctx.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h); ctx.globalAlpha = 1;
   };
-  // decode the nearest downloaded frames around the playhead off the main thread, and release the rest
+  const inWindow = (k) => (way > 0 ? k >= current - BEHIND && k <= current + AHEAD : k <= current + BEHIND && k >= current - AHEAD);
+  const redrawIfNear = (k) => { if (Math.abs(k - lastF) < C + 1) draw(lastF, true); };
+  // decode the nearest downloaded frames around the playhead, in the direction of travel first, and release the rest
   const pump = () => {
-    for (let k = 0; k < count; k++) if (bmps[k] && (k < current - BACK || k > current + AHEAD)) { bmps[k].close(); bmps[k] = undefined; }
-    for (let d = 0; d <= AHEAD && decoding < 6; d++) for (const k of [current + d, current - d]) {
-      if (k < 0 || k >= count || (k < current && d > BACK) || !blobs[k] || bmps[k] || busy[k] || decoding >= 6) continue;
+    for (let k = 0; k < count; k++) if (bmps[k] && !inWindow(k)) { bmps[k].close(); bmps[k] = undefined; }
+    for (let d = 0; d <= AHEAD && decoding < 6; d++) for (const k of [current + d * way, current - d * way]) {
+      if (k < 0 || k >= count || !inWindow(k) || !blobs[k] || bmps[k] || busy[k] || decoding >= 6) continue;
       busy[k] = 1; decoding++;
       createImageBitmap(blobs[k]).then((b) => {
-        if (k < current - BACK || k > current + AHEAD) return b.close();
-        bmps[k] = b;
-        if (k === Math.floor(lastF) || k === Math.floor(lastF) + 1) draw(lastF, true);
+        if (!inWindow(k)) return b.close();
+        bmps[k] = b; redrawIfNear(k);
       }, () => {}).finally(() => { busy[k] = 0; decoding--; pump(); });
+    }
+  };
+  const coarseQueue = [];
+  const pumpCoarse = () => {
+    while (coarsing < 2 && coarseQueue.length) {
+      const k = coarseQueue.shift(); coarsing++;
+      createImageBitmap(blobs[k], { resizeWidth: 480, resizeHeight: 270, resizeQuality: 'medium' })
+        .then((b) => { coarse[k] = b; if (!bmps[Math.floor(lastF)]) redrawIfNear(k); }, () => {})
+        .finally(() => { coarsing--; pumpCoarse(); });
     }
   };
   // blends the two frames either side of the playhead, so a slow scroll glides instead of stepping 24fps frames
   function draw(f, force) {
     f = lastF = Math.max(0, Math.min(count - 1, f));
     const i = Math.floor(f), t = f - i;
-    if (i !== current) { current = i; pump(); }
+    if (i !== current) { way = i > current ? 1 : -1; current = i; pump(); }
     const key = Math.round(f * 20) / 20;
     if (key === shown && !force) return;
-    let j = i; while (j > i - BACK && j > 0 && !bmps[j]) j--;
-    if (!bmps[j]) return; // nothing decoded nearby yet: keep the last picture rather than jump
+    // the exact frame, else the nearest sharp one within a frame or two, else the nearest coarse one
+    let img = bmps[i];
+    for (let d = 1; !img && d <= 2; d++) img = bmps[i - d * way] || bmps[i + d * way];
+    for (let d = 0; !img && d <= C; d++) img = coarse[i - d] || coarse[i + d];
+    if (!img) return; // nothing at all nearby yet: keep the last picture
     shown = key;
-    paint(bmps[j], 1);
-    if (j === i && t > 0.05 && bmps[i + 1]) paint(bmps[i + 1], t);
+    paint(img, 1);
+    if (img === bmps[i] && t > 0.05 && bmps[i + 1]) paint(bmps[i + 1], t);
   }
   // Frames come in packs of 16 (pack_frames.py), because on a real connection the wait per request, not bandwidth,
   // decides how fast the film arrives. The opening packs gate the page; after that the pack nearest the playhead loads next.
@@ -80,7 +94,8 @@ function sequence(section) {
           .then((b) => {
             const a = off[k * P];
             for (let i = k * P; i < Math.min(count, (k + 1) * P); i++) blobs[i] = b.slice(off[i] - a, off[i + 1] - a, 'image/avif');
-            pump();
+            for (let i = k * P; i < Math.min(count, (k + 1) * P); i++) if (i % C === 0) coarseQueue.push(i);
+            pump(); pumpCoarse();
             if (k < GATE) gated();
             one();
           }, () => {
