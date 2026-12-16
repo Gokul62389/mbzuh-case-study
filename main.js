@@ -55,37 +55,42 @@ function sequence(section) {
     paint(bmps[j], 1);
     if (j === i && t > 0.05 && bmps[i + 1]) paint(bmps[i + 1], t);
   }
-  // Gate: every 8th frame (so the whole film can be scrubbed) plus every frame of the opening.
-  // After that, always fetch the missing frame nearest ahead of the playhead.
-  const OPENING = Math.min(count, 240);
-  const gate = [];
-  for (let i = 0; i < count; i += 8) gate.push(i);
-  for (let i = 0; i < OPENING; i++) if (i % 8) gate.push(i);
-  const requested = new Uint8Array(count), retries = {};
-  const nearest = () => {
-    for (let i = current; i < count; i++) if (!requested[i]) return i;
-    for (let i = current - 1; i >= 0; i--) if (!requested[i]) return i;
+  // Frames come in packs of 16 (pack_frames.py), because on a real connection the wait per request, not bandwidth,
+  // decides how fast the film arrives. The opening packs gate the page; after that the pack nearest the playhead loads next.
+  const P = 16, packs = Math.ceil(count / P), GATE = Math.min(packs, 8);
+  const requested = new Uint8Array(packs), retries = {};
+  const nearestPack = () => {
+    const c = Math.floor(current / P);
+    for (let k = c; k < packs; k++) if (!requested[k]) return k;
+    for (let k = c - 1; k >= 0; k--) if (!requested[k]) return k;
     return -1;
   };
   const load = (onProgress) => new Promise((done) => {
-    let n = 0, g = 0;
-    const one = () => {
-      const i = g < gate.length ? gate[g++] : nearest();
-      if (i < 0) return;
-      requested[i] = 1;
-      const tries = (retries[i] = (retries[i] || 0) + 1);
-      const settle = (ok) => {
-        if (ok && i >= current - BACK && i <= current + AHEAD) pump();
-        if (!ok && tries < 3) requested[i] = 0; // dropped request: nearest() will fetch it again
-        n++; onProgress?.(Math.min(1, n / gate.length));
-        if (n === gate.length) done();
-        one();
+    fetch(dir + 'index.json').then((r) => r.json()).then((sizes) => {
+      const off = [0]; sizes.forEach((n) => off.push(off[off.length - 1] + n));
+      let n = 0, g = 0;
+      const gated = () => { n++; onProgress?.(Math.min(1, n / GATE)); if (n === GATE) done(); };
+      const one = () => {
+        const k = g < GATE ? g++ : nearestPack();
+        if (k < 0) return;
+        requested[k] = 1;
+        const tries = (retries[k] = (retries[k] || 0) + 1);
+        fetch(`${dir}pack-${String(k).padStart(3, '0')}.bin`)
+          .then((r) => { if (!r.ok) throw r.status; return r.blob(); })
+          .then((b) => {
+            const a = off[k * P];
+            for (let i = k * P; i < Math.min(count, (k + 1) * P); i++) blobs[i] = b.slice(off[i] - a, off[i + 1] - a, 'image/avif');
+            pump();
+            if (k < GATE) gated();
+            one();
+          }, () => {
+            if (tries < 3) requested[k] = 0; // dropped request: nearestPack() will fetch it again
+            else if (k < GATE) gated(); // give up on it rather than hold the page closed
+            setTimeout(one, 300);
+          });
       };
-      fetch(`${dir}${String(i + 1).padStart(4, '0')}.avif`)
-        .then((r) => { if (!r.ok) throw r.status; return r.blob(); })
-        .then((b) => { blobs[i] = b; settle(true); }, () => settle(false));
-    };
-    for (let k = 0; k < 16; k++) one(); // HTTP/2 multiplexes these; six in flight left the film starved on slower links
+      for (let k = 0; k < 6; k++) one();
+    }, done);
   });
 
   addEventListener('resize', size);
