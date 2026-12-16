@@ -8,39 +8,55 @@ const CHAPTERS = [[0, 'The brand'], [235, 'The refinement'], [349, 'The leaf'], 
 
 /* ---------- a scroll-scrubbed image sequence drawn to canvas ---------- */
 function sequence(section) {
-  const dir = section.dataset.seq + (matchMedia('(max-width: 900px)').matches ? 'story-m/' : 'story/'), count = +section.dataset.count;
+  const small = matchMedia('(max-width: 900px)').matches;
+  const dir = section.dataset.seq + (small ? 'story-m/' : 'story/'), count = +section.dataset.count;
+  const FW = small ? 1280 : 1920, FH = FW * 9 / 16;
   const canvas = $('.film__canvas', section), ctx = canvas.getContext('2d');
-  const imgs = new Array(count), ok = new Uint8Array(count); // ok: decoded and safe to draw
-  let current = 0, shown = -1, lastF = 0;
+  // blobs: every downloaded frame (small, compressed). bmps: decoded frames, only a window around the playhead,
+  // because 1040 decoded 1080p frames would need ~8 GB
+  const blobs = new Array(count), bmps = new Array(count), busy = new Uint8Array(count);
+  const BACK = 12, AHEAD = 36;
+  let current = 0, shown = -1, lastF = 0, decoding = 0;
 
   const size = () => {
-    const dpr = Math.min(devicePixelRatio || 1, 2); // frames are 1920px wide
-    canvas.width = innerWidth * dpr; canvas.height = innerHeight * dpr;
+    // the canvas never holds more pixels than a frame has: CSS scales it up for free, so each draw stays cheap
+    const d = Math.min(devicePixelRatio || 1, FW / innerWidth, FH / innerHeight);
+    canvas.width = Math.round(innerWidth * d); canvas.height = Math.round(innerHeight * d);
     draw(lastF, true);
   };
-  // draw the nearest frame that has arrived, so scrubbing never shows a blank canvas
-  // blends the two frames either side of the playhead, so a slow scroll glides instead of stepping 24fps frames
   const paint = (img, a) => {
-    const s = Math.max(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
-    const w = img.naturalWidth * s, h = img.naturalHeight * s;
+    const s = Math.max(canvas.width / img.width, canvas.height / img.height);
+    const w = img.width * s, h = img.height * s;
     ctx.globalAlpha = a; ctx.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h); ctx.globalAlpha = 1;
   };
+  // decode the nearest downloaded frames around the playhead off the main thread, and release the rest
+  const pump = () => {
+    for (let k = 0; k < count; k++) if (bmps[k] && (k < current - BACK || k > current + AHEAD)) { bmps[k].close(); bmps[k] = undefined; }
+    for (let d = 0; d <= AHEAD && decoding < 6; d++) for (const k of [current + d, current - d]) {
+      if (k < 0 || k >= count || (k < current && d > BACK) || !blobs[k] || bmps[k] || busy[k] || decoding >= 6) continue;
+      busy[k] = 1; decoding++;
+      createImageBitmap(blobs[k]).then((b) => {
+        if (k < current - BACK || k > current + AHEAD) return b.close();
+        bmps[k] = b;
+        if (k === Math.floor(lastF) || k === Math.floor(lastF) + 1) draw(lastF, true);
+      }, () => {}).finally(() => { busy[k] = 0; decoding--; pump(); });
+    }
+  };
+  // blends the two frames either side of the playhead, so a slow scroll glides instead of stepping 24fps frames
   function draw(f, force) {
     f = lastF = Math.max(0, Math.min(count - 1, f));
+    const i = Math.floor(f), t = f - i;
+    if (i !== current) { current = i; pump(); }
     const key = Math.round(f * 20) / 20;
     if (key === shown && !force) return;
+    let j = i; while (j > i - BACK && j > 0 && !bmps[j]) j--;
+    if (!bmps[j]) return; // nothing decoded nearby yet: keep the last picture rather than jump
     shown = key;
-    const i = Math.floor(f), t = f - i;
-    current = i; // the loader works from whole frame numbers
-    let j = i; while (j > 0 && !ok[j]) j--;
-    const img = imgs[j]; if (!ok[j]) return;
-    paint(img, 1);
-    const next = imgs[i + 1];
-    if (j === i && t > 0.05 && ok[i + 1]) paint(next, t);
+    paint(bmps[j], 1);
+    if (j === i && t > 0.05 && bmps[i + 1]) paint(bmps[i + 1], t);
   }
   // Gate: every 8th frame (so the whole film can be scrubbed) plus every frame of the opening.
-  // After that, always fetch the missing frame nearest ahead of the playhead, so wherever the visitor is
-  // plays at full frame rate instead of stepping through a coarse pass.
+  // After that, always fetch the missing frame nearest ahead of the playhead.
   const OPENING = Math.min(count, 240);
   const gate = [];
   for (let i = 0; i < count; i += 8) gate.push(i);
@@ -57,23 +73,19 @@ function sequence(section) {
       const i = g < gate.length ? gate[g++] : nearest();
       if (i < 0) return;
       requested[i] = 1;
-      const img = new Image();
-      img.decoding = 'async';
       const tries = (retries[i] = (retries[i] || 0) + 1);
-      const settle = (e) => {
-        if (e.type === 'load') ok[i] = 1;
-        if (e.type === 'error' && tries < 3) { requested[i] = 0; imgs[i] = undefined; } // dropped request: nearest() will fetch it again
+      const settle = (ok) => {
+        if (ok && i >= current - BACK && i <= current + AHEAD) pump();
+        if (!ok && tries < 3) requested[i] = 0; // dropped request: nearest() will fetch it again
         n++; onProgress?.(Math.min(1, n / gate.length));
-        if (i <= current && current - i < 8) draw(lastF, true); // a closer frame arrived: sharpen what's on screen
         if (n === gate.length) done();
         one();
       };
-      img.src = `${dir}${String(i + 1).padStart(4, '0')}.avif`;
-      imgs[i] = img;
-      // decode off the main thread before the frame can be drawn, so scrubbing never stalls on an AVIF decode
-      img.decode().then(() => settle({ type: 'load' }), () => settle({ type: 'error' }));
+      fetch(`${dir}${String(i + 1).padStart(4, '0')}.avif`)
+        .then((r) => { if (!r.ok) throw r.status; return r.blob(); })
+        .then((b) => { blobs[i] = b; settle(true); }, () => settle(false));
     };
-    for (let k = 0; k < 6; k++) one(); // six requests in flight
+    for (let k = 0; k < 16; k++) one(); // HTTP/2 multiplexes these; six in flight left the film starved on slower links
   });
 
   addEventListener('resize', size);
