@@ -55,7 +55,7 @@ html:not(.js) .loader { display: none; }
 .nav__progress span { display: block; height: 100%; background: var(--accent); transform-origin: left; transform: scaleX(0); }
 
 /* ---------- film ---------- */
-.film--story { height: 2200vh; }
+.film--story { height: 2500vh; } /* 2200 + room for the three leaf captions, so the other chapters keep their speed */
 .film__stage { position: sticky; top: 0; height: 100svh; overflow: hidden; background: var(--black); }
 .film__canvas, .film__poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .js .film__poster { display: none; }

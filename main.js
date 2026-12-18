@@ -156,7 +156,7 @@ if (reduce || !window.gsap) {
     // Pacing: every chapter gets a fixed share of the scroll (its "beat"), so the story keeps an even rhythm.
     // Inside a chapter, faster camera moves get only a little more scroll (motion^0.4), and the result is
     // smoothed across chapter joins so the speed never jumps.
-    const BEATS = [1.7, 1, 1, 1, 1, 1.4, 1.5, 1.2]; // clip 1 is 10s with two captions; cards + signage move ~3x faster, so they get more room; the end holds
+    const BEATS = [1.7, 1, 2.4, 1, 1, 1.4, 1.5, 1.2]; // clip 1 is 10s with two captions; the leaf carries three added captions; cards + signage move ~3x faster, so they get more room; the end holds
     const starts = CHAPTERS.map((c) => c[0]).concat(seq.count);
     const raw = new Array(seq.count).fill(1);
     const R = 6, sm = (i) => { let s = 0, k = 0; for (let j = Math.max(0, i - R); j <= Math.min(seq.count - 1, i + R); j++, k++) s += motion[j] || 0; return s / k; };
